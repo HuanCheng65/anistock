@@ -3,6 +3,7 @@
 
 pub mod persist;
 pub mod player_days;
+pub mod prune;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

@@ -23,6 +23,10 @@
 //! `anistock surveillance [days]` prints the wash-trade report (对倒监控, src/surveil.rs) for the last
 //! `days` trading days (default 7) and exits; it only reads the game database.
 //!
+//! `anistock prune-orders [--vacuum]` deletes the market makers' orders cancelled with nothing filled before
+//! the `[orders] prune_after_days` cutoff (the server does this after every close, src/store/prune.rs), then
+//! with `--vacuum` rewrites the file to give the space back. Run `--vacuum` with the server stopped.
+//!
 //! Threads: the tokio workers (HTTP), tokio's blocking pool (SQLite reads, scrypt), the engine thread
 //! (`actor`, with the push fan-out between jobs), the persistence thread. Behind the local reverse proxy
 //! the client address comes from X-Real-IP (else the last X-Forwarded-For entry), for the per-IP limits.
@@ -131,6 +135,37 @@ fn reprice(cfg: &Config, args: &[String]) {
              backup.display(), q(0.5), q(0.1), q(0.9));
 }
 
+/// `anistock prune-orders [--vacuum]` (see the module docs).
+fn prune_orders(cfg: &Config, args: &[String]) {
+    let vacuum = match args {
+        [] => false,
+        [a] if a == "--vacuum" => true,
+        _ => fail("usage: anistock prune-orders [--vacuum]", 2),
+    };
+    let days = if cfg.order_prune_days == 0 { 3 } else { cfg.order_prune_days };
+    let today = chrono::Utc::now().with_timezone(&cfg.tz).format("%Y-%m-%d").to_string();
+    let before = store::prune::cutoff(&today, days).unwrap_or_else(|| fail("date", 1));
+    let mut c = store::connect(&cfg.game_db).unwrap_or_else(|e| fail(format!("{}: {e}", cfg.game_db.display()), 1));
+    let size = |c: &rusqlite::Connection| -> i64 {
+        c.query_row("SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()", [], |r| r.get(0))
+            .unwrap_or(0)
+    };
+    let mb = |b: i64| b as f64 / 1_048_576.0;
+    let start = size(&c);
+    let p = store::prune::prune_market_maker_orders(&mut c, &before).unwrap_or_else(|e| fail(format!("prune: {e}"), 1));
+    println!(
+        "deleted market maker orders updated before {before}: {} orders, {} margin tags, {} futures orders",
+        p.orders, p.margin_orders, p.futures_orders
+    );
+    if vacuum {
+        c.execute_batch("VACUUM").unwrap_or_else(|e| fail(format!("vacuum (is the server stopped?): {e}"), 1));
+        let _ = c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
+        println!("database {:.0} MB -> {:.0} MB", mb(start), mb(size(&c)));
+    } else {
+        println!("database {:.0} MB (the freed pages are reused; `--vacuum` with the server stopped shrinks the file)", mb(start));
+    }
+}
+
 fn main() {
     // operator command (docs/ops/rebuild-replay.md): run with the server stopped
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -151,6 +186,10 @@ fn main() {
     }
     if args.get(1).map(String::as_str) == Some("announce") {
         announce(&cfg, &args[2..]);
+        return;
+    }
+    if args.get(1).map(String::as_str) == Some("prune-orders") {
+        prune_orders(&cfg, &args[2..]);
         return;
     }
     if args.get(1).map(String::as_str) == Some("surveillance") {

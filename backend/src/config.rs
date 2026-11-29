@@ -109,6 +109,9 @@ pub struct Config {
     pub game_db: PathBuf,
     /// `[backup] keep`: how many daily copies of the game database stay in `<db dir>/backups/` (default 2)
     pub backup_keep: usize,
+    /// `[orders] prune_after_days`: after each close, the market makers' orders cancelled with nothing filled
+    /// more than this many days ago are deleted (`store::prune`; default 3, 0 keeps them all)
+    pub order_prune_days: u32,
     pub secret: Vec<u8>,
     pub invite_code: String,
     /// who may register (`[account] registration`, else env `ANISTOCK_REGISTRATION`): open, invite, closed
@@ -273,6 +276,13 @@ impl Config {
                 .ok_or_else(|| ConfigError(format!("[backup] keep: expected an integer >= 1, got {v}")))?
                 as usize,
         };
+        let order_prune_days = match raw.get("orders").and_then(|b| b.get("prune_after_days")) {
+            None => 3,
+            Some(v) => v
+                .as_integer()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| ConfigError(format!("[orders] prune_after_days: expected an integer >= 0, got {v}")))?,
+        };
         let path_env = |k: &str, default: PathBuf| env(k).map(PathBuf::from).unwrap_or(default);
         Ok(Config {
             root: root.to_path_buf(),
@@ -288,6 +298,7 @@ impl Config {
             collector_db: path_env("ANISTOCK_DB", root.join("data").join("anistock.db")),
             game_db: path_env("ANISTOCK_GAME_DB", root.join("data").join("game.db")),
             backup_keep,
+            order_prune_days,
             secret: if secret.is_empty() { b"dev-only-secret-change-me".to_vec() } else { secret.into_bytes() },
             invite_code: if invite.is_empty() { "anistock".into() } else { invite },
             registration,
