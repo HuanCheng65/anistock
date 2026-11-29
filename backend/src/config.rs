@@ -107,6 +107,8 @@ pub struct Config {
     pub tz: Tz,
     pub collector_db: PathBuf,
     pub game_db: PathBuf,
+    /// `[backup] keep`: how many daily copies of the game database stay in `<db dir>/backups/` (default 2)
+    pub backup_keep: usize,
     pub secret: Vec<u8>,
     pub invite_code: String,
     /// who may register (`[account] registration`, else env `ANISTOCK_REGISTRATION`): open, invite, closed
@@ -263,6 +265,14 @@ impl Config {
             .collect();
         let eligibility =
             crate::kyc::Rules::from_table(raw.get("account").and_then(|a| a.get("eligibility"))).map_err(ConfigError)?;
+        let backup_keep = match raw.get("backup").and_then(|b| b.get("keep")) {
+            None => 2,
+            Some(v) => v
+                .as_integer()
+                .filter(|n| *n >= 1)
+                .ok_or_else(|| ConfigError(format!("[backup] keep: expected an integer >= 1, got {v}")))?
+                as usize,
+        };
         let path_env = |k: &str, default: PathBuf| env(k).map(PathBuf::from).unwrap_or(default);
         Ok(Config {
             root: root.to_path_buf(),
@@ -277,6 +287,7 @@ impl Config {
             tz,
             collector_db: path_env("ANISTOCK_DB", root.join("data").join("anistock.db")),
             game_db: path_env("ANISTOCK_GAME_DB", root.join("data").join("game.db")),
+            backup_keep,
             secret: if secret.is_empty() { b"dev-only-secret-change-me".to_vec() } else { secret.into_bytes() },
             invite_code: if invite.is_empty() { "anistock".into() } else { invite },
             registration,

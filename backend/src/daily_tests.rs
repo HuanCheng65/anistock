@@ -1049,3 +1049,30 @@ fn a_company_stops_waiting_for_a_late_work_after_a_week() {
     }
     assert!(e.st.company_works.get(&6).is_none());
 }
+
+#[test]
+fn daily_backup_compresses_and_keeps_the_newest() {
+    let dir = tempfile::tempdir().unwrap();
+    let game_db = dir.path().join("game.db");
+    {
+        let c = crate::store::connect(&game_db).unwrap();
+        c.execute_batch("CREATE TABLE t (x INTEGER); INSERT INTO t VALUES (42);").unwrap();
+    }
+    let backups = dir.path().join("backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    // an uncompressed copy from before compression, a compressed one, and a snapshot rotation must not touch
+    for n in ["game-2026-11-01.db", "game-2026-11-02.db.zst", "game-before-reprice-20261110-161012.db"] {
+        std::fs::write(backups.join(n), b"old").unwrap();
+    }
+    let dest = daily_backup_of(&game_db, &game_db, "2026-11-03", 2).unwrap();
+    assert_eq!(dest, backups.join("game-2026-11-03.db.zst"));
+    let mut left: Vec<String> =
+        std::fs::read_dir(&backups).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    left.sort();
+    assert_eq!(left, ["game-2026-11-02.db.zst", "game-2026-11-03.db.zst", "game-before-reprice-20261110-161012.db"]);
+    let restored = dir.path().join("restored.db");
+    std::fs::write(&restored, zstd::decode_all(std::fs::File::open(&dest).unwrap()).unwrap()).unwrap();
+    let c = rusqlite::Connection::open(&restored).unwrap();
+    assert_eq!(c.query_row("SELECT x FROM t", [], |r| r.get::<_, i64>(0)).unwrap(), 42);
+    assert!(daily_backup_of(&game_db, &game_db, "2026-11-04", 0).is_err());
+}

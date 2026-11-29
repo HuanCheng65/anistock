@@ -1958,37 +1958,72 @@ impl Engine {
         Ok(out)
     }
 
-    /// One copy per closed day in `<db dir>/backups/`; the newest 7 are kept (v1 `daily_backup`).
-    pub fn daily_backup(&mut self, game_db: &Path, day: &str) -> Result<PathBuf, String> {
+    /// One zstd-compressed copy per closed day in `<db dir>/backups/`; the newest `keep` are kept.
+    pub fn daily_backup(&mut self, game_db: &Path, day: &str, keep: usize) -> Result<PathBuf, String> {
         self.flush()?;
         let source = self.db_path().ok_or("no database")?.to_path_buf();
-        daily_backup_of(&source, game_db, day)
+        daily_backup_of(&source, game_db, day, keep)
     }
 }
 
 /// [`Engine::daily_backup`] without the engine, after its `flush`: the server runs it on the blocking pool so
-/// the copy (one read transaction; WAL lets the persister keep writing) does not stop trading.
-pub fn daily_backup_of(source: &Path, game_db: &Path, day: &str) -> Result<PathBuf, String> {
-    const KEPT: usize = 7;
+/// the copy (one read transaction; WAL lets the persister keep writing) does not stop trading. The copy is
+/// compressed to `<stem>-<day>.db.zst` and the uncompressed one removed; rotation counts both `.db` (from
+/// before compression) and `.db.zst` copies.
+pub fn daily_backup_of(source: &Path, game_db: &Path, day: &str, keep: usize) -> Result<PathBuf, String> {
+    if keep == 0 {
+        return Err("backup keep is 0: the new copy would be removed at once".into());
+    }
     let folder = game_db.parent().map(Path::to_path_buf).unwrap_or_default().join("backups");
     let stem = game_db.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let dest = folder.join(format!("{stem}-{day}.db"));
+    let raw = folder.join(format!("{stem}-{day}.db"));
     let conn = crate::store::connect(source).map_err(|e| e.to_string())?;
-    let dest = crate::store::backup(&conn, &dest).map_err(|e| e.to_string())?;
+    let raw = crate::store::backup(&conn, &raw).map_err(|e| e.to_string())?;
+    drop(conn);
+    let dest = compress(&raw)?;
+    std::fs::remove_file(&raw).map_err(|e| format!("remove {}: {e}", raw.display()))?;
     let prefix = format!("{stem}-2");
     let mut old: Vec<PathBuf> = std::fs::read_dir(&folder)
         .map_err(|e| e.to_string())?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| {
-            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".db"))
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(&prefix) && (n.ends_with(".db") || n.ends_with(".db.zst")))
         })
         .collect();
     old.sort();
-    if old.len() > KEPT {
-        for p in &old[..old.len() - KEPT] {
-            let _ = std::fs::remove_file(p);
+    if old.len() > keep {
+        for p in &old[..old.len() - keep] {
+            // the new copy is already written: a stale one left behind is reported, not fatal
+            if let Err(e) = std::fs::remove_file(p) {
+                eprintln!("daily backup: could not remove old copy {}: {e}", p.display());
+            }
         }
     }
+    Ok(dest)
+}
+
+/// `<path>.zst` (zstd level 3), written to a temporary name and renamed when complete, so a crash never leaves
+/// a truncated `.zst` that rotation would count as a copy.
+fn compress(path: &Path) -> Result<PathBuf, String> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".zst");
+    let dest = PathBuf::from(name);
+    let mut tmp = dest.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let io = |what: &str, p: &Path| {
+        let p = p.display().to_string();
+        let what = what.to_string();
+        move |e: std::io::Error| format!("{what} {p}: {e}")
+    };
+    let mut input = std::fs::File::open(path).map_err(io("open", path))?;
+    let output = std::fs::File::create(&tmp).map_err(io("create", &tmp))?;
+    let mut enc = zstd::stream::Encoder::new(output, 3).map_err(io("zstd", &tmp))?;
+    std::io::copy(&mut input, &mut enc).map_err(io("compress", path))?;
+    enc.finish().map_err(io("zstd finish", &tmp))?.sync_all().map_err(io("sync", &tmp))?;
+    std::fs::rename(&tmp, &dest).map_err(io("rename", &tmp))?;
     Ok(dest)
 }
 

@@ -234,6 +234,10 @@ margin_disclosure = 1          # 融资融券风险揭示书: signed before open
 api_disclosure = 1             # 程序化交易风险揭示书: signed before an API key may trade
 futures_disclosure = 1         # 热度期货风险揭示书: signed before trading futures
 
+[backup]
+# daily copies of the game database in data/backups/ (game-<day>.db.zst, zstd level 3); the oldest beyond this go
+keep = 2
+
 [news]
 # external news from the news-feed stock extension (docs/design/news.md): shadow = archived only (calibration);
 # publish = also a game news item (category 媒体), no effect on the market

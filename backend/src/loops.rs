@@ -225,15 +225,16 @@ pub async fn catch_up(st: &Arc<AppState>) -> Result<Option<usize>, String> {
         // runs on the blocking pool so orders and ticks go on meanwhile.
         let r = st
             .actor
-            .call(|ctx| -> Result<Option<(std::path::PathBuf, std::path::PathBuf)>, String> {
+            .call(|ctx| -> Result<Option<(std::path::PathBuf, std::path::PathBuf, usize)>, String> {
                 ctx.engine.flush()?;
-                Ok(ctx.engine.db_path().map(|p| (p.to_path_buf(), ctx.cfg.game_db.clone())))
+                Ok(ctx.engine.db_path().map(|p| (p.to_path_buf(), ctx.cfg.game_db.clone(), ctx.cfg.backup_keep)))
             })
             .await;
         match r {
             Ok(Err(e)) => return Err(format!("backup: {e}")),
-            Ok(Ok(Some((source, game_db)))) => {
-                let r = tokio::task::spawn_blocking(move || crate::daily::daily_backup_of(&source, &game_db, &yesterday_s)).await;
+            Ok(Ok(Some((source, game_db, keep)))) => {
+                let r = tokio::task::spawn_blocking(move || crate::daily::daily_backup_of(&source, &game_db, &yesterday_s, keep))
+                    .await;
                 if let Ok(Err(e)) = r {
                     return Err(format!("backup: {e}"));
                 }
