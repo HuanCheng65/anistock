@@ -225,14 +225,36 @@ pub async fn catch_up(st: &Arc<AppState>) -> Result<Option<usize>, String> {
         // runs on the blocking pool so orders and ticks go on meanwhile.
         let r = st
             .actor
-            .call(|ctx| -> Result<Option<(std::path::PathBuf, std::path::PathBuf, usize)>, String> {
+            .call(|ctx| -> Result<Option<(std::path::PathBuf, std::path::PathBuf, usize, u32)>, String> {
                 ctx.engine.flush()?;
-                Ok(ctx.engine.db_path().map(|p| (p.to_path_buf(), ctx.cfg.game_db.clone(), ctx.cfg.backup_keep)))
+                Ok(ctx.engine.db_path().map(|p| (p.to_path_buf(), ctx.cfg.game_db.clone(), ctx.cfg.backup_keep, ctx.cfg.order_prune_days)))
             })
             .await;
         match r {
             Ok(Err(e)) => return Err(format!("backup: {e}")),
-            Ok(Ok(Some((source, game_db, keep)))) => {
+            Ok(Ok(Some((source, game_db, keep, prune_days)))) => {
+                // the market makers' dead quotes go before the copy (store/prune.rs); a failure is only logged
+                if prune_days > 0 {
+                    if let Some(before) = crate::store::prune::cutoff(&yesterday_s, prune_days) {
+                        let (src, b) = (source.clone(), before.clone());
+                        let r = tokio::task::spawn_blocking(move || {
+                            let mut c = crate::store::connect(&src).map_err(|e| e.to_string())?;
+                            crate::store::prune::prune_market_maker_orders(&mut c, &b).map_err(|e| e.to_string())
+                        })
+                        .await;
+                        match r {
+                            Ok(Ok(p)) => eprintln!(
+                                "pruned market maker orders before {}: {} orders, {} margin tags, {} futures orders",
+                                before,
+                                p.orders,
+                                p.margin_orders,
+                                p.futures_orders
+                            ),
+                            Ok(Err(e)) => eprintln!("prune market maker orders: {e}"),
+                            Err(e) => eprintln!("prune market maker orders: {e}"),
+                        }
+                    }
+                }
                 let r = tokio::task::spawn_blocking(move || crate::daily::daily_backup_of(&source, &game_db, &yesterday_s, keep))
                     .await;
                 if let Ok(Err(e)) = r {
