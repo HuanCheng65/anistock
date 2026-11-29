@@ -211,7 +211,7 @@ QQ 机器人（Koishi 插件）用公开接口 `/api/v1`（文档：`docs/api-v1
 - 更新代码后：`bash deploy/update.sh`（v2 需要下载对应版本的程序，不要只 `git pull` 后重启）
 - 重新开服（**会删除所有玩家**）：`uv run python -m server.seed --force`
 - 表结构变化用迁移脚本管理（`backend/migrations/`，refinery）：服务启动时自动执行未执行过的迁移，执行前先把数据库备份到 `data/backups/`。已发布的迁移文件不要再改，有变化就加新文件
-- 每天日结后自动备份一次游戏数据库到 `data/backups/`，保留最近 7 天
+- 每天日结后自动备份一次游戏数据库到 `data/backups/game-日期.db.zst`（zstd 压缩，恢复：`zstd -d`），保留最近 2 份（`server/game.toml` 的 `[backup] keep`）
 
 ### 每季开始时（手动）
 
