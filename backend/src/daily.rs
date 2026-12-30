@@ -942,7 +942,8 @@ impl Engine {
         let payout = cx.p.payout_ratio;
         for c in cx.companies.clone() {
             let acct = self.account_of("company", c.id).ok_or_else(|| format!("no company account for {}", c.id))?;
-            let cash = self.cash_of(acct);
+            // (what is frozen is margin of the company's futures, not cash to spend)
+            let cash = self.available_cash(acct).max(0);
             // `profit_week` from the snapshot taken before today's revenue was booked (v1)
             let pool = cash.min(pround(c.profit_week.max(0) as f64 * payout));
             let dps = floordiv(pool, c.shares);

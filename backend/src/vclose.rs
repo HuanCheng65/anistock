@@ -1006,7 +1006,8 @@ impl Engine {
     }
 
     /// Record today's total (state `valuation_totals`: "day:us,cn,jp" for the last 200 days). Once per close
-    /// (and per history day of the bootstrap).
+    /// (and per history day of the bootstrap). Like every step of the close it must not commit: `rollback` cannot
+    /// take back what already reached the database.
     pub(crate) fn record_total(&mut self, today: i64) {
         let cur = self.current_total(today);
         let mut hist: Vec<(i64, [f64; 3])> = self.totals_history().into_iter().filter(|(d, _)| *d < today && *d > today - 200).collect();
@@ -1015,7 +1016,7 @@ impl Engine {
             .iter()
             .map(|(d, t)| format!("{d}:{},{},{}", crate::pyfmt::repr(t[0]), crate::pyfmt::repr(t[1]), crate::pyfmt::repr(t[2])))
             .collect();
-        self.set_state("valuation_totals", &v.join(";"));
+        self.do_set_state("valuation_totals", &v.join(";"));
     }
 
     fn totals_history(&self) -> Vec<(i64, [f64; 3])> {
@@ -1539,7 +1540,7 @@ impl Engine {
         // out now would jolt the value; it only stops counting
         if fb.day.is_empty() {
             fb.settled = true;
-            self.set_state(&key, &serde_json::to_string(&fb).unwrap_or_default());
+            self.do_set_state(&key, &serde_json::to_string(&fb).unwrap_or_default());
             return;
         }
         for m in 0..3 {
@@ -1550,7 +1551,7 @@ impl Engine {
             st.cov = fb.cov;
         }
         fb.settled = true;
-        self.set_state(&key, &serde_json::to_string(&fb).unwrap_or_default());
+        self.do_set_state(&key, &serde_json::to_string(&fb).unwrap_or_default());
     }
 
     pub fn valuation_flash(&mut self, cfg: &Config, company: i64, episode: f64, hours: f64, comments: i64, prev_final: &[i64], ts: &str) -> Result<Option<FlashOutcome>, String> {

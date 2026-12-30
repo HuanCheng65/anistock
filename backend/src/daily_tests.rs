@@ -304,6 +304,62 @@ fn a_failed_close_changes_nothing() {
     assert!((d.return_index - cash(&e, p) as f64 / initial).abs() < 1e-12, "{d:?}");
 }
 
+#[test]
+fn a_close_failing_its_invariants_changes_nothing() {
+    // the valuation (v2) has run by then, and nothing of the day may have reached the database
+    let cfg = cfg();
+    let (mut e, sink) = Engine::in_memory(Fees::default(), Rules::default());
+    for k in ["world", "cb", "gov"] {
+        e.create_account(k, k, None, None, None, TS);
+    }
+    e.insert_company(company(1, "listed", 1000, "2026-10-01", "2026-09-10"));
+    for k in ["company", "committee"] {
+        e.create_account(k, k, None, None, Some(1), TS);
+    }
+    let committee = e.account_of("committee", 1).unwrap();
+    e.add_shares(committee, 1, 1000, 500, "2026-09-10");
+    let world = e.special("world").unwrap();
+    let p = e.create_account("player", "p", Some("p"), None, None, TS);
+    e.transfer(world, p, 1_000_000, "grant", "2026-11-07", TS, None, None);
+    for (k, v) in [("rate", "0.03"), ("a_ref", "100000.0"), ("last_closed", "2026-11-07")] {
+        e.set_state(k, v);
+    }
+    e.add_cash(p, 0, 5_000_000); // more frozen than the account holds
+    e.flush().unwrap();
+    let before_changes = sink.0.lock().unwrap().len();
+    let before: Vec<Account> = e.accounts().cloned().collect();
+    let inp = Inputs::parse(&format!(
+        r#"{{"day":"{DAY}","cn_titles":{{}},"shows":[{{"id":1,"title_ja":"テスト","title_en":null,"studio":null,
+        "first_air":"2026-10-01","episodes":12,"episodes_known":true,"long_runner":false,"popularity_end":9000,
+        "aired":6,"has_real_data":true,"att":{{"us":100.0,"cn":50.0,"jp":10.0}},
+        "expected":{{"us":100.0,"cn":50.0,"jp":10.0}}}}]}}"#
+    ))
+    .unwrap();
+    let err = e.run_day(&cfg, DAY, TS, &inp).unwrap_err();
+    assert!(err.contains("over-frozen"), "{err}");
+    e.flush().unwrap();
+    assert_eq!(sink.0.lock().unwrap().len(), before_changes, "a failed close must not write anything");
+    assert_eq!(e.accounts().cloned().collect::<Vec<_>>(), before);
+    assert_eq!(e.state("valuation_totals"), None);
+}
+
+#[test]
+fn dividends_leave_the_companys_frozen_margin() {
+    let cfg = cfg();
+    let mut e = fixture();
+    let (acct, committee) = (e.account_of("company", 1).unwrap(), e.account_of("committee", 1).unwrap());
+    let world = e.special("world").unwrap();
+    e.add_shares(committee, 1, 1000, 500, "2026-06-10");
+    e.transfer(world, acct, 100_000, "revenue", DAY, TS, Some(1), None);
+    e.add_cash(acct, 0, 90_000);
+    e.st.companies.get_mut(&1).unwrap().profit_week = 1_000_000;
+    let inp = empty_inputs();
+    let mut cx = ctx(&e, &cfg, &inp);
+    e.pay_dividends(&mut cx).unwrap();
+    assert_eq!(e.account(acct).unwrap().cash, 90_000);
+    e.check_invariants().unwrap();
+}
+
 /// Company 2 open for subscription from 2026-11-06 to 2026-11-09, and a player with `cash` cents.
 fn ipo_fixture(cash: i64) -> (Engine, i64) {
     let mut e = fixture();

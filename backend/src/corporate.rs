@@ -648,7 +648,8 @@ impl Engine {
             return flows;
         }
         let Some(acct) = self.account_of("company", c) else { return flows };
-        let cash = self.st.accounts[&acct].cash;
+        // (what is frozen is margin of the company's futures, not cash to spend)
+        let cash = self.available_cash(acct);
         // this Sunday's dividend stays (`profit_week` × payout, paid from cash)
         let pending = ((co.profit_week.max(0) as f64) * vc.p.payout_ratio).round() as i64;
         let usable = (cash - pending).max(0);
@@ -815,8 +816,8 @@ impl Engine {
             }
         }
         let issued = total;
-        let cash = self.st.accounts[&acct].cash;
-        let paid = a.params.budget.min(cash);
+        // what is frozen is margin of the company's futures, not cash to spend
+        let paid = a.params.budget.min(self.available_cash(acct)).max(0);
         self.do_transfer(acct, world, paid, "production_fee", day, ts, Some(c), Some(id));
         flows.exported += paid;
         let co2 = self.st.companies.get_mut(&c).unwrap();

@@ -191,6 +191,23 @@ fn rights_issue_subscribers_lapsed_holders_and_shorts() {
 }
 
 #[test]
+fn rights_issue_leaves_the_companys_frozen_margin() {
+    let mut w = world(1000);
+    let world_acct = w.e.special("world").unwrap();
+    // 2,000 币 of cash, 1,500 of it margin of the company's futures
+    w.e.transfer(world_acct, w.acct, 200_000, "grant", DAY, TS, Some(1), None);
+    w.e.add_cash(w.acct, 0, 150_000);
+    w.e.new_action(1, "rights", DAY, DAY, "pending", Params { ratio: 0.3, price: 800, budget: 500_000, sequel: 9, work: 1, ..Default::default() });
+    w.e.corporate_close(DAY, TS, false, None).unwrap();
+    w.e.commit();
+    ok(&w.e);
+    // the 500 free and 300 × 8 raised
+    assert_eq!(w.e.corporate_actions(1)[0].params.paid, 50_000 + 240_000);
+    let a = w.e.account(w.acct).unwrap();
+    assert_eq!((a.cash, a.cash_frozen), (150_000, 150_000));
+}
+
+#[test]
 fn rights_issue_refunds_on_delisting() {
     let mut w = world(1000);
     let id = w.e.new_action(1, "rights", DAY, &day(3), "pending", Params { ratio: 0.3, price: 800, budget: 100, ..Default::default() });
